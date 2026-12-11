@@ -1,3 +1,8 @@
+> [!IMPORTANT]
+> **Project on hold**
+>
+> Harbor is no longer actively maintained. Issues and pull requests remain open, and community contributions are welcome. There is no timeline for a new release.
+
 <p align="center">
   <img src="docs/branding/harbor-banner.jpg" alt="Harbor — Private Android work spaces" width="100%" />
 </p>
