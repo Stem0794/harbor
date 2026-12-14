@@ -18,6 +18,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
 import androidx.core.net.toUri
 import com.monstera.harbor.ui.HarborRoot
 import com.monstera.harbor.ui.theme.HarborTheme
@@ -44,6 +54,7 @@ class MainActivity : ComponentActivity() {
         val graph = (application as HarborApplication).graph
         setContent {
             HarborTheme {
+                DeviceOwnerRecovery()
                 HarborRoot(
                     graph = graph,
                     onProvision = { beginProvisioning(graph) },
@@ -214,4 +225,68 @@ internal fun launcherShortcutId(packageName: String): String {
         .digest(packageName.toByteArray(StandardCharsets.UTF_8))
     val buffer = ByteBuffer.wrap(digest)
     return UUID(buffer.long, buffer.long).toString()
+}
+
+private enum class RecoveryStep { CHECK, OFFER, CONFIRM, RELEASING, RELEASED, FAILED, HIDDEN }
+
+@Composable
+private fun MainActivity.DeviceOwnerRecovery() {
+    var step by remember { mutableStateOf(RecoveryStep.CHECK) }
+    val policy = remember { getSystemService(DevicePolicyManager::class.java) }
+    LaunchedEffect(step) {
+        when (step) {
+            RecoveryStep.CHECK -> {
+                val owner = runCatching { policy.isDeviceOwnerApp(packageName) }.getOrDefault(false)
+                step = if (owner) RecoveryStep.OFFER else RecoveryStep.HIDDEN
+            }
+            RecoveryStep.RELEASING -> {
+                val released = withContext(Dispatchers.IO) {
+                    try {
+                        if (policy.isDeviceOwnerApp(packageName)) {
+                            @Suppress("DEPRECATION")
+                            policy.clearDeviceOwnerApp(packageName)
+                        }
+                        !policy.isDeviceOwnerApp(packageName)
+                    } catch (_: RuntimeException) {
+                        false
+                    }
+                }
+                step = if (released) RecoveryStep.RELEASED else RecoveryStep.FAILED
+            }
+            else -> Unit
+        }
+    }
+
+    val message = when (step) {
+        RecoveryStep.OFFER -> "Harbor manages this entire device. If you set this up by mistake, you can release Device Owner privileges."
+        RecoveryStep.CONFIRM -> "Harbor will lose control of this device. Some restrictions and managed data may remain. This does not create a work profile or request a factory reset. Continue only on your own device."
+        RecoveryStep.RELEASING -> "Waiting for Android to release ownership…"
+        RecoveryStep.RELEASED -> "Android confirms Harbor is no longer Device Owner. You can now try uninstalling Harbor in Settings."
+        RecoveryStep.FAILED -> "Harbor could not verify removal. Reopen Harbor and check the device administrator status in Android Settings."
+        else -> return
+    }
+    val busy = step == RecoveryStep.RELEASING
+    AlertDialog(
+        onDismissRequest = { if (!busy) step = RecoveryStep.HIDDEN },
+        title = { Text("Device Owner recovery") },
+        text = { Text(message) },
+        dismissButton = {
+            if (step == RecoveryStep.OFFER || step == RecoveryStep.CONFIRM) {
+                TextButton(onClick = { step = RecoveryStep.HIDDEN }) { Text("Cancel") }
+            }
+        },
+        confirmButton = {
+            when (step) {
+                RecoveryStep.OFFER -> TextButton(onClick = { step = RecoveryStep.CONFIRM }) {
+                    Text("Review removal")
+                }
+                RecoveryStep.CONFIRM -> TextButton(onClick = { step = RecoveryStep.RELEASING }) {
+                    Text("Release ownership")
+                }
+                RecoveryStep.RELEASED -> TextButton(onClick = { recreate() }) { Text("Done") }
+                RecoveryStep.FAILED -> TextButton(onClick = { step = RecoveryStep.HIDDEN }) { Text("Close") }
+                else -> Unit
+            }
+        },
+    )
 }
