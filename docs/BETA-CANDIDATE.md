@@ -21,4 +21,4 @@ Le code de provisionnement, l'application, les importations, les écrans et la c
 
 ## Résultats Linux, SDK 36, JDK 17
 
-87 tests JVM sans échec, compilation des sources de tests Android et rapport lint sans erreur (20 avertissements). Les essais d'empaquetage ont perdu le daemon : minification R8 pour le release et fusion DEX pour le debug. Aucun paquet validé sur cet environnement ; ne pas assimiler ces tests à une bêta distribuable. Aucun essai instrumenté ni physique.
+87 tests JVM sans échec, compilation des sources de tests Android et rapport lint sans erreur (20 avertissements). Après résolution des dépendances verrouillées manquant au cache hors ligne, l'assemblage release isolé a réussi. Le manifeste vérifié indique com.monstera.harbor, version 0.2.0-beta01 (11), Android min 29, cible 36. Le contrôle des permissions du dépôt passe. APK release non signé (apksigner confirme l'absence de signature), SHA-256 `ad46d4045957797c8b0d348ea0ca665ee86649c1d35eee2efa013f30445f4792`. Ne pas l'utiliser comme une mise à jour F-Droid. Aucun essai instrumenté ni physique.
