@@ -203,6 +203,14 @@ No.
 
 No. Shizuku is optional and only used for advanced functionality.
 
+### Can Harbor create multiple Work profiles without root?
+
+Harbor provisions the standard Android Work profile. It does not offer a portable way to create several Work profiles under one Android user for multiple clones of the same app. The stock Android configuration allows one managed profile per parent user, and the manufacturer can change what its device supports. The optional experimental full-user workspaces are different from additional Work profiles and should not be read as a compatibility guarantee. An existing Work profile managed by another app is not automatically transferred to Harbor.
+
+### Why does Work list only a few apps, and why is Freeze unavailable for some?
+
+Work and Personal list the apps installed in their own profiles. A newly provisioned Work profile can contain only the applications Android or the device maker preinstalled there. Some system components are hidden from the list; Harbor also deliberately does not freeze system apps. Open the work-badged copy of Harbor and install or import an ordinary app into Work to check the normal freeze flow. A system notification, such as a Xiaomi Service Framework notice, is not by itself proof of a Harbor issue. If it persists, share the phone model, OS build, Harbor version and the exact message with any personal details removed.
+
 ### Does Harbor require Google Play services?
 
 No.
