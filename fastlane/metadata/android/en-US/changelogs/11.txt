@@ -1,0 +1,1 @@
+Beta candidate: keep navigation above system bars, make long import results scroll, and retain an in-flight import and installer handoff across configuration changes. Cancelled batch operations stop. Harbor now reports when Android cannot open managed-profile setup instead of closing unexpectedly.

@@ -1,6 +1,9 @@
 package com.monstera.harbor.core.policy
 
 import com.monstera.harbor.core.topology.PackageName
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 data class PackageOperationResult(
     val packageName: PackageName,
@@ -14,9 +17,12 @@ suspend fun WorkProfileController.setApplicationHiddenSequentially(
 ): List<PackageOperationResult> {
     val results = mutableListOf<PackageOperationResult>()
     for (packageName in packages) {
+        currentCoroutineContext().ensureActive()
         val result = try {
             setApplicationHidden(packageName, hidden)
-        } catch (error: Throwable) {
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
             PolicyResult.Failure(error.message ?: error.javaClass.simpleName)
         }
         results += when (result) {
