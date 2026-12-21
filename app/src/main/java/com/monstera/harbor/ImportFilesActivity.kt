@@ -1,5 +1,6 @@
 package com.monstera.harbor
 
+import android.app.Application
 import android.content.ClipData
 import android.content.ContentResolver
 import android.content.ContentValues
@@ -14,6 +15,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,50 +32,75 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewModelScope
 import com.monstera.harbor.ui.theme.HarborTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /** Receives a user-selected personal file through Android's supported share flow. */
 class ImportFilesActivity : ComponentActivity() {
-    private var state by mutableStateOf<ImportState>(ImportState.Loading)
+    private val viewModel: ImportFilesViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        viewModel.start(intent)
         setContent {
+            val state by viewModel.state.collectAsStateWithLifecycle()
             HarborTheme {
                 ImportFilesScreen(
                     state = state,
                     onDone = ::finish,
-                    onOpenInstaller = ::openInstaller,
+                    onOpenInstaller = { openInstaller(automatic = false) },
                 )
             }
         }
         lifecycleScope.launch {
-            val imported = withContext(Dispatchers.IO) {
-                SharedFileImporter(contentResolver).import(intent)
-            }
-            state = imported
-            if (imported is ImportState.Success) {
-                imported.installerIntent?.let(::openInstaller)
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                viewModel.state.collect { openInstaller(automatic = true) }
             }
         }
     }
 
-    private fun openInstaller(installerIntent: Intent) {
+    private fun openInstaller(automatic: Boolean) {
+        val installerIntent = viewModel.takeInstaller(automatic) ?: return
         runCatching { startActivity(installerIntent) }
             .onFailure { error ->
-                state = (state as? ImportState.Success)?.copy(
-                    installerError = error.message ?: "Android could not open the package installer",
-                ) ?: state
+                viewModel.setInstallerError(error.message ?: "Android could not open the package installer")
             }
+    }
+}
+
+internal class ImportFilesViewModel(application: Application) : AndroidViewModel(application) {
+    private val importer = SharedFileImporter(application.contentResolver)
+    private val session = ImportSession<ImportState, Intent>(
+        scope = viewModelScope,
+        initialState = ImportState.Loading,
+        installerFor = { (it as? ImportState.Success)?.installerIntent },
+    )
+    val state = session.state
+
+    fun start(intent: Intent) {
+        session.start {
+            withContext(Dispatchers.IO) { importer.import(intent) }
+        }
+    }
+
+    fun takeInstaller(automatic: Boolean): Intent? = session.takeInstaller(automatic)
+
+    fun setInstallerError(message: String) {
+        session.updateState { state ->
+            (state as? ImportState.Success)?.copy(installerError = message) ?: state
+        }
     }
 }
 
@@ -94,7 +121,7 @@ internal sealed interface ImportState {
 internal fun ImportFilesScreen(
     state: ImportState,
     onDone: () -> Unit,
-    onOpenInstaller: (Intent) -> Unit,
+    onOpenInstaller: () -> Unit,
 ) {
     Scaffold(topBar = { TopAppBar(title = { Text("Send to Harbor work profile") }) }) { padding ->
         Column(
@@ -126,9 +153,9 @@ internal fun ImportFilesScreen(
                     state.names.forEach { name ->
                         Text(name, style = MaterialTheme.typography.bodySmall)
                     }
-                    state.installerIntent?.let { installerIntent ->
+                    if (state.installerIntent != null) {
                         Button(
-                            onClick = { onOpenInstaller(installerIntent) },
+                            onClick = onOpenInstaller,
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("Open package installer") }
                     }
