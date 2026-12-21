@@ -53,6 +53,8 @@ import com.monstera.harbor.core.topology.UserVisibleName
 import com.monstera.harbor.core.data.AppIconProvider
 import com.monstera.harbor.core.data.CloneCandidateEnricher
 import com.monstera.harbor.core.data.PackageMetadataProvider
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 @Composable
@@ -139,8 +141,7 @@ fun AdvancedScreen(
                             iconProvider = iconProvider,
                             packageMetadataProvider = packageMetadataProvider,
                             busy = busy,
-                            onBusy = advancedViewModel::setBusy,
-                            onStatus = advancedViewModel::setStatus,
+                            viewModel = advancedViewModel,
                         )
                     }
                 } else {
@@ -151,8 +152,7 @@ fun AdvancedScreen(
                         MultiUserPanel(
                             controller = multiUserController,
                             busy = busy,
-                            onBusy = advancedViewModel::setBusy,
-                            onStatus = advancedViewModel::setStatus,
+                            viewModel = advancedViewModel,
                         )
                     }
                 }
@@ -190,14 +190,19 @@ private fun DiagnosticsCard(diagnostics: SystemDiagnostics) {
     }
 }
 
+private data class LoadedClonePackages(
+    val relationship: CloneProfileRelationship,
+    val candidates: List<CloneCandidate>,
+    val status: String,
+)
+
 @Composable
 private fun ClonePanel(
     backend: PrivilegedBackend,
     iconProvider: AppIconProvider,
     packageMetadataProvider: PackageMetadataProvider,
     busy: Boolean,
-    onBusy: (Boolean) -> Unit,
-    onStatus: (String) -> Unit,
+    viewModel: AdvancedViewModel,
 ) {
     val scope = rememberCoroutineScope()
     var relationship by remember { mutableStateOf<CloneProfileRelationship?>(null) }
@@ -213,47 +218,45 @@ private fun ClonePanel(
                 enabled = !busy,
                 onClick = {
                     scope.launch {
-                        onBusy(true)
-                        candidates = emptyList()
-                        relationship = null
-                        when (val resolved = backend.resolveCloneProfile()) {
-                            is PrivilegedResult.Success -> {
-                                when (val result = backend.listPackages(resolved.value.sourceFullUser.id)) {
-                                    is PrivilegedResult.Success -> {
-                                        relationship = resolved.value
-                                        var targetStateAvailable = true
-                                        val installedInTarget = when (
-                                            val targetResult = backend.listPackagesInWorkProfile(
-                                                resolved.value.targetManagedProfile.id,
-                                            )
-                                        ) {
-                                            is PrivilegedResult.Success -> targetResult.value.toSet()
-                                            is PrivilegedResult.Failure -> {
-                                                targetStateAvailable = false
-                                                emptySet()
-                                            }
-                                        }
-                                        val metadata = result.value.mapNotNull { packageName ->
-                                            packageMetadataProvider.resolve(packageName)?.let { packageName to it }
-                                        }.toMap()
-                                        candidates = CloneCandidateEnricher.enrich(
-                                            result.value,
-                                            metadata,
-                                            installedInTarget,
-                                        )
-                                        onStatus(
-                                            "Found ${result.value.size} packages in user " +
-                                                resolved.value.sourceFullUser.id.value +
-                                                if (targetStateAvailable) "" else
-                                                    "; target installation state is unavailable",
-                                        )
-                                    }
-                                    is PrivilegedResult.Failure -> onStatus(result.reason)
+                        viewModel.runVisibleOperation(
+                            operation = load@{
+                                candidates = emptyList()
+                                relationship = null
+                                val resolved = when (val result = backend.resolveCloneProfile()) {
+                                    is PrivilegedResult.Success -> result.value
+                                    is PrivilegedResult.Failure -> return@load result
                                 }
-                            }
-                            is PrivilegedResult.Failure -> onStatus(resolved.reason)
-                        }
-                        onBusy(false)
+                                currentCoroutineContext().ensureActive()
+                                val packages = when (val result = backend.listPackages(resolved.sourceFullUser.id)) {
+                                    is PrivilegedResult.Success -> result.value
+                                    is PrivilegedResult.Failure -> return@load result
+                                }
+                                currentCoroutineContext().ensureActive()
+                                val targetResult = backend.listPackagesInWorkProfile(resolved.targetManagedProfile.id)
+                                currentCoroutineContext().ensureActive()
+                                val installed = when (targetResult) {
+                                    is PrivilegedResult.Success -> targetResult.value.toSet()
+                                    is PrivilegedResult.Failure -> emptySet()
+                                }
+                                val metadata = packages.mapNotNull { packageName ->
+                                    packageMetadataProvider.resolve(packageName)?.let { packageName to it }
+                                }.toMap()
+                                val status = "Found ${packages.size} packages in user " +
+                                    resolved.sourceFullUser.id.value +
+                                    if (targetResult is PrivilegedResult.Failure)
+                                        "; target installation state is unavailable" else ""
+                                PrivilegedResult.Success(LoadedClonePackages(
+                                    resolved,
+                                    CloneCandidateEnricher.enrich(packages, metadata, installed),
+                                    status,
+                                ))
+                            },
+                            onSuccess = { loaded ->
+                                relationship = loaded.relationship
+                                candidates = loaded.candidates
+                                loaded.status
+                            },
+                        )
                     }
                 },
             ) { Text("Resolve and load parent packages") }
@@ -293,14 +296,10 @@ private fun ClonePanel(
                         val packageName = selected?.packageName ?: return@Button
                         val target = relationship?.targetManagedProfile ?: return@Button
                         scope.launch {
-                            onBusy(true)
-                            onStatus(
-                                when (val result = backend.installExisting(packageName, target.id)) {
-                                    is PrivilegedResult.Success -> result.value.message.ifBlank { "Package installed" }
-                                    is PrivilegedResult.Failure -> result.reason
-                                },
+                            viewModel.runVisibleOperation(
+                                operation = { backend.installExisting(packageName, target.id) },
+                                onSuccess = { it.message.ifBlank { "Package installed" } },
                             )
-                            onBusy(false)
                         }
                     },
                 ) { Text("Clone selected package") }
@@ -313,8 +312,7 @@ private fun ClonePanel(
 private fun MultiUserPanel(
     controller: MultiUserController,
     busy: Boolean,
-    onBusy: (Boolean) -> Unit,
-    onStatus: (String) -> Unit,
+    viewModel: AdvancedViewModel,
 ) {
     val scope = rememberCoroutineScope()
     var users by remember { mutableStateOf<List<SystemUser>>(emptyList()) }
@@ -331,20 +329,18 @@ private fun MultiUserPanel(
                 TextButton(onClick = {
                     confirmCreate = false
                     val name = runCatching { UserVisibleName(userName) }.getOrElse {
-                        onStatus(it.message ?: "Invalid user name")
+                        viewModel.setStatus(it.message ?: "Invalid user name")
                         return@TextButton
                     }
                     scope.launch {
-                        onBusy(true)
-                        when (val result = controller.createFullUser(name)) {
-                            is PrivilegedResult.Success -> {
-                                createdUser = result.value
-                                users = users + result.value
-                                onStatus("Created user ${result.value.id.value}")
-                            }
-                            is PrivilegedResult.Failure -> onStatus(result.reason)
-                        }
-                        onBusy(false)
+                        viewModel.runVisibleOperation(
+                            operation = { controller.createFullUser(name) },
+                            onSuccess = { user ->
+                                createdUser = user
+                                users = users + user
+                                "Created user ${user.id.value}"
+                            },
+                        )
                     }
                 }) { Text("Create") }
             },
@@ -360,15 +356,13 @@ private fun MultiUserPanel(
                 enabled = !busy,
                 onClick = {
                     scope.launch {
-                        onBusy(true)
-                        when (val result = controller.listUsers()) {
-                            is PrivilegedResult.Success -> {
-                                users = result.value
-                                onStatus("Detected ${result.value.size} switchable full users")
-                            }
-                            is PrivilegedResult.Failure -> onStatus(result.reason)
-                        }
-                        onBusy(false)
+                        viewModel.runVisibleOperation(
+                            operation = { controller.listUsers() },
+                            onSuccess = { found ->
+                                users = found
+                                "Detected ${found.size} switchable full users"
+                            },
+                        )
                     }
                 },
             ) { Text("List Android users") }
@@ -379,14 +373,10 @@ private fun MultiUserPanel(
                         enabled = !busy,
                         onClick = {
                             scope.launch {
-                                onBusy(true)
-                                onStatus(
-                                    when (val result = controller.switchUser(user.id)) {
-                                        is PrivilegedResult.Success -> "Switch requested"
-                                        is PrivilegedResult.Failure -> result.reason
-                                    },
+                                viewModel.runVisibleOperation(
+                                    operation = { controller.switchUser(user.id) },
+                                    onSuccess = { "Switch requested" },
                                 )
-                                onBusy(false)
                             }
                         },
                     ) { Text("Switch") }
@@ -406,14 +396,10 @@ private fun MultiUserPanel(
                     enabled = !busy,
                     onClick = {
                         scope.launch {
-                            onBusy(true)
-                            onStatus(
-                                when (val result = controller.installHarbor(user.id)) {
-                                    is PrivilegedResult.Success -> "Harbor installed for user ${user.id.value}"
-                                    is PrivilegedResult.Failure -> result.reason
-                                },
+                            viewModel.runVisibleOperation(
+                                operation = { controller.installHarbor(user.id) },
+                                onSuccess = { "Harbor installed for user ${user.id.value}" },
                             )
-                            onBusy(false)
                         }
                     },
                 ) { Text("Install Harbor for ${user.name}") }
