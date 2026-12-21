@@ -1,8 +1,12 @@
 package com.monstera.harbor.core.policy
 
 import android.app.admin.DevicePolicyManager
+import android.content.ActivityNotFoundException
+import java.util.concurrent.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -70,6 +74,60 @@ class ManagedProfileProvisioningPolicyTest {
 
         assertFalse(launched)
         assertEquals(ManagedProfileProvisioningStartResult.Blocked(capability), result)
+    }
+
+    @Test
+    fun missingSystemHandlerReportsFailureWithoutRetrying() {
+        var attempts = 0
+        val preflight = ManagedProfileProvisioningPreflight(
+            FixedProvisioningPolicy(ManagedProfileProvisioningCapability.Allowed),
+        )
+
+        val result = preflight.start {
+            attempts++
+            throw ActivityNotFoundException()
+        }
+
+        assertEquals(
+            ManagedProfileProvisioningStartResult.LaunchFailed(
+                ManagedProfileProvisioningLaunchFailureReason.NO_SYSTEM_HANDLER,
+            ),
+            result,
+        )
+        assertEquals(1, attempts)
+        // If Android's state changes later, a new tap can still try normally.
+        assertEquals(ManagedProfileProvisioningStartResult.Started, preflight.start { attempts++ })
+        assertEquals(2, attempts)
+    }
+
+    @Test
+    fun deniedLaunchAfterAllowedCheckReportsRejection() {
+        val preflight = ManagedProfileProvisioningPreflight(
+            FixedProvisioningPolicy(ManagedProfileProvisioningCapability.Allowed),
+        )
+
+        assertEquals(
+            ManagedProfileProvisioningStartResult.LaunchFailed(
+                ManagedProfileProvisioningLaunchFailureReason.ANDROID_REJECTED_LAUNCH,
+            ),
+            preflight.start { throw SecurityException() },
+        )
+    }
+
+    @Test
+    fun cancellationAndUnrelatedErrorsAreNotConvertedToLaunchFailures() {
+        val preflight = ManagedProfileProvisioningPreflight(
+            FixedProvisioningPolicy(ManagedProfileProvisioningCapability.Allowed),
+        )
+        val cancelled = CancellationException("screen left")
+        val unrelated = IllegalStateException("unexpected lifecycle error")
+
+        assertSame(cancelled, assertThrows(CancellationException::class.java) {
+            preflight.start { throw cancelled }
+        })
+        assertSame(unrelated, assertThrows(IllegalStateException::class.java) {
+            preflight.start { throw unrelated }
+        })
     }
 
     private class FixedProvisioningPolicy(

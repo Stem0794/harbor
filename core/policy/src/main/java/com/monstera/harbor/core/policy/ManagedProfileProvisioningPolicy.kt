@@ -1,6 +1,7 @@
 package com.monstera.harbor.core.policy
 
 import android.app.admin.DevicePolicyManager
+import android.content.ActivityNotFoundException
 
 enum class ManagedProfileProvisioningBlockReason {
     ANDROID_MANAGEMENT_STATE,
@@ -44,11 +45,20 @@ class AndroidManagedProfileProvisioningPolicy internal constructor(
     )
 }
 
+enum class ManagedProfileProvisioningLaunchFailureReason {
+    NO_SYSTEM_HANDLER,
+    ANDROID_REJECTED_LAUNCH,
+}
+
 sealed interface ManagedProfileProvisioningStartResult {
     data object Started : ManagedProfileProvisioningStartResult
 
     data class Blocked(
         val capability: ManagedProfileProvisioningCapability.Blocked,
+    ) : ManagedProfileProvisioningStartResult
+
+    data class LaunchFailed(
+        val reason: ManagedProfileProvisioningLaunchFailureReason,
     ) : ManagedProfileProvisioningStartResult
 }
 
@@ -58,9 +68,18 @@ class ManagedProfileProvisioningPreflight(
 ) {
     fun start(launchProvisioning: () -> Unit): ManagedProfileProvisioningStartResult =
         when (val capability = policy.capability()) {
-            ManagedProfileProvisioningCapability.Allowed -> {
+            ManagedProfileProvisioningCapability.Allowed -> try {
                 launchProvisioning()
                 ManagedProfileProvisioningStartResult.Started
+            } catch (_: ActivityNotFoundException) {
+                ManagedProfileProvisioningStartResult.LaunchFailed(
+                    ManagedProfileProvisioningLaunchFailureReason.NO_SYSTEM_HANDLER,
+                )
+            } catch (_: SecurityException) {
+                // Android can still reject the launch after the capability check.
+                ManagedProfileProvisioningStartResult.LaunchFailed(
+                    ManagedProfileProvisioningLaunchFailureReason.ANDROID_REJECTED_LAUNCH,
+                )
             }
 
             is ManagedProfileProvisioningCapability.Blocked ->

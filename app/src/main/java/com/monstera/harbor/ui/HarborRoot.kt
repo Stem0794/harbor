@@ -20,6 +20,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.monstera.harbor.HarborGraph
 import com.monstera.harbor.core.policy.WorkProfileStatus
 import com.monstera.harbor.core.policy.ManagedProfileProvisioningCapability
+import com.monstera.harbor.core.policy.ManagedProfileProvisioningLaunchFailureReason
 import com.monstera.harbor.core.policy.ManagedProfileProvisioningStartResult
 import com.monstera.harbor.core.topology.HarborPrivilegeResolver
 import com.monstera.harbor.core.topology.PrivilegedAvailability
@@ -177,6 +178,14 @@ fun HarborRoot(
             onProvision = {
                 when (val result = onProvision()) {
                     ManagedProfileProvisioningStartResult.Started -> message = null
+                    is ManagedProfileProvisioningStartResult.LaunchFailed -> {
+                        message = when (result.reason) {
+                            ManagedProfileProvisioningLaunchFailureReason.NO_SYSTEM_HANDLER ->
+                                "Android couldn’t open the Work profile setup screen on this device."
+                            ManagedProfileProvisioningLaunchFailureReason.ANDROID_REJECTED_LAUNCH ->
+                                "Android didn’t allow Work profile setup to start. Check your device management settings."
+                        }
+                    }
                     is ManagedProfileProvisioningStartResult.Blocked -> {
                         provisioningCapability = result.capability
                         message = when (result.capability.reason) {
