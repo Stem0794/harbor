@@ -1,6 +1,7 @@
 package com.monstera.harbor.ui.privacy
 
 import com.monstera.harbor.core.policy.CrossProfilePackageAccess
+import com.monstera.harbor.core.policy.CrossProfileWidgetAccess
 
 /**
  * Pure presentation helpers for Work app interaction and copy.
@@ -72,3 +73,44 @@ internal fun crossProfileAccessPresentation(
         toggleEnabled = !busy,
     )
 }
+
+internal fun crossProfileWidgetPresentation(
+    access: CrossProfileWidgetAccess?,
+    error: String?,
+    busy: Boolean,
+): CrossProfileAccessPresentation = when {
+    error != null -> CrossProfileAccessPresentation(
+        body = "Unavailable · $error",
+        checked = false,
+        toggleEnabled = false,
+    )
+    access == null -> CrossProfileAccessPresentation(
+        body = "Checking Android policy…",
+        checked = false,
+        toggleEnabled = false,
+    )
+    access == CrossProfileWidgetAccess.NoProvider -> CrossProfileAccessPresentation(
+        body = "No widget available from this Work app",
+        checked = false,
+        toggleEnabled = false,
+    )
+    access == CrossProfileWidgetAccess.Enabled -> CrossProfileAccessPresentation(
+        body = "Work content may appear on compatible Personal launchers",
+        checked = true,
+        toggleEnabled = !busy,
+    )
+    else -> CrossProfileAccessPresentation(
+        body = "Off in Harbor · can show Work content if allowed",
+        checked = false,
+        toggleEnabled = !busy,
+    )
+}
+
+
+internal fun widgetAccessChangeMessage(enabled: Boolean, actual: CrossProfileWidgetAccess?): String =
+    when {
+        enabled && actual == CrossProfileWidgetAccess.Enabled -> "Allowed for compatible Personal launchers"
+        !enabled && (actual == CrossProfileWidgetAccess.Disabled || actual == CrossProfileWidgetAccess.NoProvider) ->
+            "Harbor removed widget access for this app"
+        else -> "Android did not confirm the requested widget policy"
+    }

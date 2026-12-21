@@ -64,6 +64,7 @@ Harbor is designed to keep its normal Work-profile path local and based on Andro
 - Send selected files from Personal to Work.
 - Send a single Personal APK into Work and open Android's confirmation-based installer.
 - On Android 11+, manage each Work app's eligibility for Android's cross-profile connection flow while leaving final consent to Android.
+- Allow a Work app's widgets on the Personal launcher, per app and off by default (Android 11+).
 
 Shizuku is **not required** for these normal Work-profile features.
 
@@ -124,13 +125,13 @@ Alpha APKs are also available from [GitHub Releases](https://github.com/Stem0794
 
 ## Personal to Work file sharing
 
-Harbor supports sending files **from Personal to Work**. Selected files are copied into:
+Harbor supports sending files **from Personal to Work**. Regular files and multi-file shares are copied into:
 
 ```text
 Downloads/Harbor
 ```
 
-inside Work. The original Personal file is not deleted. Harbor does not provide a Work-to-Personal export flow.
+inside Work. When you share one APK, Harbor instead uses a private temporary copy and opens Android’s work-profile installer. Android still requires the usual consent and final confirmation. Harbor removes that copy after Android reports success. If the device does not report success, the copy can be retried and stays in app cache, not Downloads. The Personal original is never deleted. Harbor does not provide a Work-to-Personal export flow.
 
 ## Current limitations
 
@@ -209,7 +210,7 @@ Harbor provisions the standard Android Work profile. It does not offer a portabl
 
 ### Why does Work list only a few apps, and why is Freeze unavailable for some?
 
-Work and Personal list the apps installed in their own profiles. A newly provisioned Work profile can contain only the applications Android or the device maker preinstalled there. Some system components are hidden from the list; Harbor also deliberately does not freeze system apps. Open the work-badged copy of Harbor and install or import an ordinary app into Work to check the normal freeze flow. A system notification, such as a Xiaomi Service Framework notice, is not by itself proof of a Harbor issue. If it persists, share the phone model, OS build, Harbor version and the exact message with any personal details removed.
+Work Harbor lists apps installed in Work. Android keeps Personal and Work apps and data separate. A newly provisioned Work profile can contain only the applications Android or the device maker preinstalled there. Some system components are hidden from the list; Harbor also deliberately does not freeze system apps. Open the work-badged copy of Harbor and install or import an ordinary app into Work to check the normal freeze flow. A system notification, such as a Xiaomi Service Framework notice, is not by itself proof of a Harbor issue. If it persists, share the phone model, OS build, Harbor version and the exact message with any personal details removed.
 
 ### Does Harbor require Google Play services?
 

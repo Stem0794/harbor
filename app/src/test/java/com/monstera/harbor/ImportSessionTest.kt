@@ -4,7 +4,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ImportSessionTest {
@@ -30,8 +32,11 @@ class ImportSessionTest {
         assertEquals("apk", session.takeInstaller(automatic = true))
         session.start { error("The completed import must not be started again") }
         assertNull(session.takeInstaller(automatic = true))
+        assertNull(session.takeInstaller(automatic = false))
+        assertTrue(session.finishInstaller())
+        assertFalse(session.finishInstaller())
         assertEquals("apk", session.takeInstaller(automatic = false))
-        assertEquals("apk", session.takeInstaller(automatic = false))
+        assertNull(session.takeInstaller(automatic = false))
         assertEquals(1, copies)
     }
 
@@ -43,6 +48,9 @@ class ImportSessionTest {
         session.state.first { it == expected }
 
         assertEquals("apk", session.takeInstaller(automatic = false))
+        assertNull(session.takeInstaller(automatic = true))
+        assertNull(session.takeInstaller(automatic = false))
+        assertTrue(session.finishInstaller())
         assertNull(session.takeInstaller(automatic = true))
         assertEquals("apk", session.takeInstaller(automatic = false))
     }

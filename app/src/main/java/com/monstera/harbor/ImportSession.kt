@@ -15,6 +15,7 @@ internal class ImportSession<Result, Installer : Any>(
     val state = mutableState.asStateFlow()
     private var started = false
     private var installerAttempted = false
+    private var installerInFlight = false
 
     fun start(copyFiles: suspend () -> Result) {
         if (started) return
@@ -24,9 +25,16 @@ internal class ImportSession<Result, Installer : Any>(
 
     fun takeInstaller(automatic: Boolean): Installer? {
         val installer = installerFor(state.value) ?: return null
-        if (automatic && installerAttempted) return null
+        if (installerInFlight || (automatic && installerAttempted)) return null
+        installerInFlight = true
         installerAttempted = true
         return installer
+    }
+
+    fun finishInstaller(): Boolean {
+        if (!installerInFlight) return false
+        installerInFlight = false
+        return true
     }
 
     fun updateState(update: (Result) -> Result) {

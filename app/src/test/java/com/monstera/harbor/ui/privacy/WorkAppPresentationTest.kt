@@ -1,6 +1,7 @@
 package com.monstera.harbor.ui.privacy
 
 import com.monstera.harbor.core.policy.CrossProfilePackageAccess
+import com.monstera.harbor.core.policy.CrossProfileWidgetAccess
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -105,5 +106,66 @@ class WorkAppPresentationTest {
 
         assertFalse(result.checked)
         assertFalse(result.toggleEnabled)
+    }
+
+    @Test
+    fun widgetAccessDefaultsToOff() {
+        val result = crossProfileWidgetPresentation(
+            access = CrossProfileWidgetAccess.Disabled,
+            error = null,
+            busy = false,
+        )
+
+        assertEquals("Off in Harbor · can show Work content if allowed", result.body)
+        assertFalse(result.checked)
+        assertTrue(result.toggleEnabled)
+    }
+
+    @Test
+    fun widgetAccessCannotBeToggledWhenPolicyFails() {
+        val result = crossProfileWidgetPresentation(
+            access = null,
+            error = "Harbor is not the profile owner",
+            busy = false,
+        )
+
+        assertFalse(result.checked)
+        assertFalse(result.toggleEnabled)
+    }
+
+    @Test
+    fun widgetAccessCannotBeToggledWithoutAProvider() {
+        val result = crossProfileWidgetPresentation(
+            access = CrossProfileWidgetAccess.NoProvider,
+            error = null,
+            busy = false,
+        )
+
+        assertEquals("No widget available from this Work app", result.body)
+        assertFalse(result.checked)
+        assertFalse(result.toggleEnabled)
+    }
+
+    @Test
+    fun widgetAccessCannotBeToggledDuringAnotherPolicyOperation() {
+        val result = crossProfileWidgetPresentation(
+            access = CrossProfileWidgetAccess.Enabled,
+            error = null,
+            busy = true,
+        )
+
+        assertTrue(result.checked)
+        assertFalse(result.toggleEnabled)
+    }
+    @Test
+    fun widgetConfirmationNeverReportsRequestedStateWithoutFreshEvidence() {
+        val missing = "Android did not confirm the requested widget policy"
+        assertEquals(missing, widgetAccessChangeMessage(true, CrossProfileWidgetAccess.Disabled))
+        assertEquals(missing, widgetAccessChangeMessage(false, CrossProfileWidgetAccess.Enabled))
+        assertEquals(missing, widgetAccessChangeMessage(false, null))
+        assertEquals(
+            "Harbor removed widget access for this app",
+            widgetAccessChangeMessage(false, CrossProfileWidgetAccess.NoProvider),
+        )
     }
 }

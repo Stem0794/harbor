@@ -1,9 +1,11 @@
 package com.monstera.harbor
 
+import android.app.Activity
 import android.app.Application
 import android.content.ClipData
 import android.content.ContentResolver
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
@@ -15,6 +17,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -34,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,7 +45,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import com.monstera.harbor.ui.theme.HarborTheme
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -50,10 +56,13 @@ import java.util.Locale
 /** Receives a user-selected personal file through Android's supported share flow. */
 class ImportFilesActivity : ComponentActivity() {
     private val viewModel: ImportFilesViewModel by viewModels()
+    private val installer = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        viewModel.installerReturned(result.resultCode == Activity.RESULT_OK)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        viewModel.start(intent)
+        viewModel.start(intent, restored = savedInstanceState != null)
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
             HarborTheme {
@@ -73,15 +82,15 @@ class ImportFilesActivity : ComponentActivity() {
 
     private fun openInstaller(automatic: Boolean) {
         val installerIntent = viewModel.takeInstaller(automatic) ?: return
-        runCatching { startActivity(installerIntent) }
+        runCatching { installer.launch(installerIntent) }
             .onFailure { error ->
-                viewModel.setInstallerError(error.message ?: "Android could not open the package installer")
+                viewModel.installerLaunchFailed(error.message)
             }
     }
 }
 
 internal class ImportFilesViewModel(application: Application) : AndroidViewModel(application) {
-    private val importer = SharedFileImporter(application.contentResolver)
+    private val importer = SharedFileImporter(application)
     private val session = ImportSession<ImportState, Intent>(
         scope = viewModelScope,
         initialState = ImportState.Loading,
@@ -89,18 +98,48 @@ internal class ImportFilesViewModel(application: Application) : AndroidViewModel
     )
     val state = session.state
 
-    fun start(intent: Intent) {
+    fun start(intent: Intent, restored: Boolean) {
         session.start {
-            withContext(Dispatchers.IO) { importer.import(intent) }
+            if (restored) ImportState.Failure("The import was interrupted. Share the file with Work Harbor again.")
+            else withContext(Dispatchers.IO) { importer.import(intent) }
         }
     }
 
-    fun takeInstaller(automatic: Boolean): Intent? = session.takeInstaller(automatic)
-
-    fun setInstallerError(message: String) {
-        session.updateState { state ->
-            (state as? ImportState.Success)?.copy(installerError = message) ?: state
+    fun takeInstaller(automatic: Boolean): Intent? {
+        val intent = session.takeInstaller(automatic) ?: return null
+        if ((state.value as? ImportState.Success)?.temporaryApk?.file?.isFile != true) {
+            session.finishInstaller()
+            session.updateState { ImportState.Failure("The temporary APK is no longer available. Share it with Work Harbor again.") }
+            return null
         }
+        updateSuccess { copy(installerInProgress = true, installerError = null) }
+        return intent
+    }
+
+    fun installerLaunchFailed(message: String?) {
+        if (!session.finishInstaller()) return
+        val error = "Android could not open the package installer" + (message?.let { ": $it" } ?: ".")
+        updateSuccess { copy(installerInProgress = false, installerError = error) }
+    }
+
+    fun installerReturned(installed: Boolean) {
+        if (!session.finishInstaller()) return
+        if (!installed) {
+            updateSuccess { copy(installerInProgress = false, installerError = "Android did not confirm an installation. You can try again.") }
+            return
+        }
+        val apk = (state.value as? ImportState.Success)?.temporaryApk ?: return
+        updateSuccess { copy(installerInProgress = false, installerIntent = null, installerFinished = true, temporaryApk = null) }
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val cleaned = withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { apk.finish(installed = true) }.getOrDefault(false)
+            }
+            if (!cleaned) updateSuccess { copy(installerError = "Harbor could not remove the temporary APK. It remains in the app cache, not Downloads.") }
+        }
+    }
+
+    private fun updateSuccess(update: ImportState.Success.() -> ImportState.Success) {
+        session.updateState { (it as? ImportState.Success)?.update() ?: it }
     }
 }
 
@@ -111,6 +150,9 @@ internal sealed interface ImportState {
         val names: List<String>,
         val installerIntent: Intent? = null,
         val installerError: String? = null,
+        val installerInProgress: Boolean = false,
+        val installerFinished: Boolean = false,
+        val temporaryApk: TemporaryApk? = null,
     ) : ImportState
 
     data class Failure(val message: String) : ImportState
@@ -139,23 +181,30 @@ internal fun ImportFilesScreen(
                 }
 
                 is ImportState.Success -> {
-                    Text("File copied to work Downloads", style = MaterialTheme.typography.headlineSmall)
+                    val apk = state.installerIntent != null || state.installerFinished
                     Text(
-                        if (state.installerIntent != null) {
-                            "The APK is in Downloads/Harbor. Android's installer opens in Work and keeps the final confirmation with you."
+                        when {
+                            state.installerFinished -> "Android confirmed installation"
+                            apk -> "APK ready for the work installer"
+                            else -> "File copied to work Downloads"
+                        },
+                        style = MaterialTheme.typography.headlineSmall,
+                    )
+                    Text(
+                        if (apk) {
+                            "Harbor uses a private temporary copy, not Downloads. Android keeps the final confirmation with you."
                         } else {
                             "The personal original was not deleted. Open the work-profile Files app and look in Downloads/Harbor."
                         },
                     )
-                    state.installerError?.let { error ->
-                        Text("The APK was copied, but Android could not open its package installer: $error")
-                    }
+                    state.installerError?.let { Text(it) }
                     state.names.forEach { name ->
                         Text(name, style = MaterialTheme.typography.bodySmall)
                     }
                     if (state.installerIntent != null) {
                         Button(
                             onClick = onOpenInstaller,
+                            enabled = !state.installerInProgress,
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("Open package installer") }
                     }
@@ -172,7 +221,11 @@ internal fun ImportFilesScreen(
     }
 }
 
-internal class SharedFileImporter(private val resolver: ContentResolver) {
+class InstallApkFileProvider : FileProvider()
+
+internal class SharedFileImporter(private val context: Context) {
+    private val resolver = context.contentResolver
+
     fun import(intent: Intent): ImportState {
         val uris = sharedUris(intent)
         if (uris.isEmpty()) {
@@ -181,18 +234,41 @@ internal class SharedFileImporter(private val resolver: ContentResolver) {
             )
         }
 
+        uris.singleOrNull()?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT }?.let { uri ->
+            val name = uniqueDisplayName(queryDisplayName(uri), 0)
+            val mimeType = runCatching { resolver.getType(uri) }.getOrNull()
+                ?: intent.type ?: "application/octet-stream"
+            if (ApkInstallIntentFactory.isApk(name, mimeType)) {
+                return runCatching { stageInstallerCopy(uri, name, mimeType) }.getOrElse {
+                    ImportState.Failure("Harbor could not prepare a temporary APK for the work installer. Try sharing again from a readable file.")
+                }
+            }
+        }
         val result = copyUris(uris, intent.type)
         return when {
             result.files.isNotEmpty() -> ImportState.Success(
                 names = result.files.map(CopiedFile::name),
-                installerIntent = ApkInstallIntentFactory.create(
-                    sharedUriCount = uris.size,
-                    copiedFiles = result.files,
-                ),
             )
             else -> ImportState.Failure(
                 "This source did not provide a readable Android content URI. Try Share instead of the OEM Move action.",
             )
+        }
+    }
+
+    private fun stageInstallerCopy(uri: Uri, name: String, mimeType: String): ImportState.Success {
+        val apk = TemporaryApk.stage(context.cacheDir) { output ->
+            resolver.openInputStream(uri)?.use { input -> input.copyTo(output) }
+                ?: error("The source app did not grant Harbor access to the APK")
+        }
+        try {
+            val privateUri = FileProvider.getUriForFile(context, "${context.packageName}.install-apks", apk.file, name)
+            val installerIntent = requireNotNull(
+                ApkInstallIntentFactory.create(sharedUriCount = 1, copiedFiles = listOf(CopiedFile(name, privateUri, mimeType))),
+            )
+            return ImportState.Success(names = listOf(name), installerIntent = installerIntent, temporaryApk = apk)
+        } catch (error: Exception) {
+            apk.discardBeforeHandoff()
+            throw error
         }
     }
 
@@ -302,6 +378,7 @@ internal object ApkInstallIntentFactory {
         return Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(file.uri, APK_MIME_TYPE)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            putExtra(Intent.EXTRA_RETURN_RESULT, true)
             clipData = ClipData.newRawUri("Harbor APK", file.uri)
         }
     }

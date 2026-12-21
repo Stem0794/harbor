@@ -32,11 +32,13 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,6 +63,8 @@ import com.monstera.harbor.core.data.ManagedApp
 import com.monstera.harbor.core.policy.PolicyResult
 import com.monstera.harbor.core.policy.CrossProfilePackageAccess
 import com.monstera.harbor.core.policy.CrossProfilePackagePolicy
+import com.monstera.harbor.core.policy.CrossProfileWidgetAccess
+import com.monstera.harbor.core.policy.CrossProfileWidgetPolicy
 import com.monstera.harbor.core.policy.WorkProfileController
 import com.monstera.harbor.core.topology.HarborPrivilegeState
 import com.monstera.harbor.core.topology.PackageName
@@ -79,6 +83,8 @@ import com.monstera.harbor.ui.privacy.WorkAppRowClickIntent
 import com.monstera.harbor.ui.privacy.appStatusLabel
 import com.monstera.harbor.ui.privacy.appStatusTone
 import com.monstera.harbor.ui.privacy.crossProfileAccessPresentation
+import com.monstera.harbor.ui.privacy.crossProfileWidgetPresentation
+import com.monstera.harbor.ui.privacy.widgetAccessChangeMessage
 import com.monstera.harbor.ui.privacy.launcherShortcutActionLabel
 import com.monstera.harbor.ui.privacy.workAppCountLabel
 import com.monstera.harbor.ui.privacy.workAppRowClickIntent
@@ -91,6 +97,7 @@ fun WorkProfileScreen(
     preferences: HarborPreferences,
     controller: WorkProfileController,
     crossProfilePackagePolicy: CrossProfilePackagePolicy,
+    crossProfileWidgetPolicy: CrossProfileWidgetPolicy,
     ownPackage: String,
     privilegeState: HarborPrivilegeState,
     iconProvider: AppIconProvider,
@@ -140,16 +147,63 @@ fun WorkProfileScreen(
             }
         }
     }
+    if (selectedApp != null) key(selectedApp.packageName) {
+        val app = selectedApp
+        val widgetScope = rememberCoroutineScope()
+        var widgetAccess by remember { mutableStateOf<CrossProfileWidgetAccess?>(null) }
+        var widgetAccessError by remember { mutableStateOf<String?>(null) }
+        var widgetAccessBusy by remember { mutableStateOf(false) }
+        var confirmWidgetEnable by remember { mutableStateOf(false) }
 
-    selectedApp?.let { app ->
+        suspend fun refreshWidgetAccess() {
+            when (val result = crossProfileWidgetPolicy.accessFor(app.packageName)) {
+                is PolicyResult.Success -> {
+                    widgetAccess = result.value
+                    widgetAccessError = null
+                }
+                is PolicyResult.Failure -> {
+                    widgetAccess = null
+                    widgetAccessError = result.reason
+                }
+            }
+        }
+
+        LaunchedEffect(app.packageName) { refreshWidgetAccess() }
+
+        fun changeWidgetAccess(enabled: Boolean) {
+            if (widgetAccessBusy ||
+                widgetAccess != (if (enabled) CrossProfileWidgetAccess.Disabled else CrossProfileWidgetAccess.Enabled)
+            ) return
+            widgetAccessBusy = true
+            widgetScope.launch {
+                val message = try {
+                    when (val result = crossProfileWidgetPolicy.setAccess(app.packageName, enabled)) {
+                        is PolicyResult.Success -> {
+                            refreshWidgetAccess()
+                            widgetAccessChangeMessage(enabled, widgetAccess)
+                        }
+                        is PolicyResult.Failure -> {
+                            refreshWidgetAccess()
+                            result.reason
+                        }
+                    }
+                } finally {
+                    widgetAccessBusy = false
+                }
+                snackbar.showSnackbar(message)
+            }
+        }
+
         AppActionSheet(
             app = app,
             iconProvider = iconProvider,
             sheetState = sheetState,
-            busy = uiState.operationInProgress || crossProfileAccessBusy,
+            busy = uiState.operationInProgress || crossProfileAccessBusy || widgetAccessBusy,
             crossProfileAccess = crossProfileAccess,
             crossProfileAccessError = crossProfileAccessError,
             crossProfileAccessBusy = crossProfileAccessBusy,
+            widgetAccess = widgetAccess,
+            widgetAccessError = widgetAccessError,
             onDismiss = { selectedPackage = null },
             onLaunch = {
                 if (!onLaunchPackage(app.packageName.value)) scope.launch { snackbar.showSnackbar("No launchable activity is available") }
@@ -184,8 +238,34 @@ fun WorkProfileScreen(
                     crossProfileAccessBusy = false
                 }
             },
+            onToggleWidgetAccess = {
+                when (widgetAccess) {
+                    CrossProfileWidgetAccess.Disabled -> confirmWidgetEnable = true
+                    CrossProfileWidgetAccess.Enabled -> changeWidgetAccess(enabled = false)
+                    CrossProfileWidgetAccess.NoProvider, null -> Unit
+                }
+            },
         )
+        if (confirmWidgetEnable) {
+            AlertDialog(
+                onDismissRequest = { confirmWidgetEnable = false },
+                title = { Text("Allow Work widgets in Personal?") },
+                text = {
+                    Text("Widgets from ${app.label} may show Work content on your Personal home screen. Nothing is placed automatically, and your launcher must support Work widgets.")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmWidgetEnable = false
+                        changeWidgetAccess(enabled = true)
+                    }) { Text("Allow widgets") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmWidgetEnable = false }) { Text("Cancel") }
+                },
+            )
+        }
     }
+
     if (showControls) {
         WorkControlsSheet(
             sheetState = sheetState,
@@ -411,10 +491,15 @@ private fun EmptyWorkState(queryBlank: Boolean) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AppActionSheet(app: ManagedApp, iconProvider: AppIconProvider, sheetState: SheetState, busy: Boolean, crossProfileAccess: CrossProfilePackageAccess?, crossProfileAccessError: String?, crossProfileAccessBusy: Boolean, onDismiss: () -> Unit, onLaunch: () -> Unit, onToggleHidden: () -> Unit, onDetails: () -> Unit, onUninstall: () -> Unit, onAddShortcut: () -> Unit, onToggleCrossProfileAccess: () -> Unit) {
+private fun AppActionSheet(app: ManagedApp, iconProvider: AppIconProvider, sheetState: SheetState, busy: Boolean, crossProfileAccess: CrossProfilePackageAccess?, crossProfileAccessError: String?, crossProfileAccessBusy: Boolean, widgetAccess: CrossProfileWidgetAccess?, widgetAccessError: String?, onDismiss: () -> Unit, onLaunch: () -> Unit, onToggleHidden: () -> Unit, onDetails: () -> Unit, onUninstall: () -> Unit, onAddShortcut: () -> Unit, onToggleCrossProfileAccess: () -> Unit, onToggleWidgetAccess: () -> Unit) {
     val crossProfilePresentation = crossProfileAccessPresentation(
         access = crossProfileAccess,
         error = crossProfileAccessError,
+        busy = busy,
+    )
+    val widgetPresentation = crossProfileWidgetPresentation(
+        access = widgetAccess,
+        error = widgetAccessError,
         busy = busy,
     )
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = HarborColors.sheet, dragHandle = { Box(Modifier.padding(top = 10.dp).size(width = 44.dp, height = 4.dp).clip(RoundedCornerShape(50)).background(HarborColors.textSecondary)) }) {
@@ -436,6 +521,21 @@ private fun AppActionSheet(app: ManagedApp, iconProvider: AppIconProvider, sheet
                         checked = crossProfilePresentation.checked,
                         onCheckedChange = null,
                         enabled = crossProfilePresentation.toggleEnabled,
+                        modifier = Modifier.clearAndSetSemantics { },
+                    )
+                },
+            )
+            Direction2ActionRow(
+                icon = HarborIconKind.Work,
+                title = "Widgets in Personal",
+                body = widgetPresentation.body,
+                enabled = widgetPresentation.toggleEnabled,
+                onClick = onToggleWidgetAccess,
+                trailing = {
+                    Switch(
+                        checked = widgetPresentation.checked,
+                        onCheckedChange = null,
+                        enabled = widgetPresentation.toggleEnabled,
                         modifier = Modifier.clearAndSetSemantics { },
                     )
                 },

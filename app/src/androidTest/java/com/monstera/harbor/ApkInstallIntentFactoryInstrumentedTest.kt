@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -23,10 +24,11 @@ class ApkInstallIntentFactoryInstrumentedTest {
         val sourceName = "Harbor-instrumented-${UUID.randomUUID()}.apk"
         val sourceBytes = "Harbor instrumentation APK placeholder".encodeToByteArray()
         var sourceUri: Uri? = null
+        var temporaryApk: TemporaryApk? = null
 
         try {
             sourceUri = createMediaStoreSource(resolver, sourceName, sourceBytes)
-            val result = SharedFileImporter(resolver).import(
+            val result = SharedFileImporter(context).import(
                 Intent(Intent.ACTION_SEND).apply {
                     type = ApkInstallIntentFactory.APK_MIME_TYPE
                     putExtra(Intent.EXTRA_STREAM, sourceUri)
@@ -35,13 +37,16 @@ class ApkInstallIntentFactoryInstrumentedTest {
 
             assertTrue("Expected a successful import, got $result", result is ImportState.Success)
             val success = result as ImportState.Success
+            temporaryApk = requireNotNull(success.temporaryApk)
             val installerIntent = success.installerIntent
             assertNotNull("A single APK import should offer the system installer", installerIntent)
             assertEquals(Intent.ACTION_VIEW, installerIntent?.action)
             assertEquals(ApkInstallIntentFactory.APK_MIME_TYPE, installerIntent?.type)
 
             val copiedUri = installerIntent?.data
-            assertNotNull("The installer intent should point at the copied MediaStore row", copiedUri)
+            assertEquals("${context.packageName}.install-apks", copiedUri?.authority)
+            assertTrue("The installer should receive a private cache copy", temporaryApk.file.isFile)
+            assertTrue("The APK should not appear in Downloads/Harbor", findCopiedRows(resolver, sourceName).isEmpty())
             resolver.openInputStream(copiedUri!!).use { input ->
                 assertNotNull("The copied APK should remain readable", input)
                 assertArrayEquals(sourceBytes, input!!.readBytes())
@@ -57,7 +62,13 @@ class ApkInstallIntentFactoryInstrumentedTest {
                 "Resolved APK handler was $packageName, not a package installer",
                 packageName.contains("packageinstaller", ignoreCase = true),
             )
+            assertTrue(temporaryApk.finish(installed = false))
+            assertTrue(temporaryApk.file.isFile)
+            assertTrue(temporaryApk.finish(installed = true))
+            assertFalse(temporaryApk.file.exists())
+            resolver.openInputStream(sourceUri).use { input -> assertArrayEquals(sourceBytes, input!!.readBytes()) }
         } finally {
+            temporaryApk?.discardBeforeHandoff()
             findCopiedRows(resolver, sourceName).forEach { uri ->
                 runCatching { resolver.delete(uri, null, null) }
             }
@@ -86,6 +97,8 @@ class ApkInstallIntentFactoryInstrumentedTest {
         assertEquals(uri, intent?.data)
         assertEquals(ApkInstallIntentFactory.APK_MIME_TYPE, intent?.type)
         assertTrue((intent?.flags ?: 0).and(Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+        assertFalse((intent?.flags ?: 0).and(Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0)
+        assertTrue(intent?.getBooleanExtra(Intent.EXTRA_RETURN_RESULT, false) == true)
         assertEquals(uri, intent?.clipData?.getItemAt(0)?.uri)
     }
 
